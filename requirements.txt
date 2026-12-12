@@ -1,0 +1,7 @@
+streamlit
+anthropic
+google-cloud-bigquery
+db-dtypes
+pandas
+sqlglot
+python-dotenv
