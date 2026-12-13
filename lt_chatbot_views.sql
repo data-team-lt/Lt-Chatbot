@@ -1087,6 +1087,246 @@ LEFT JOIN `lt-supply-app-dev.warehouse.wh_static_fieldops_driver_extra_expense_t
 WHERE DATE(DATETIME(a.date, 'Asia/Kolkata'))
       BETWEEN DATE '2025-01-01' AND CURRENT_DATE('Asia/Kolkata');
 
+---scheduled local payments---
+CREATE OR REPLACE VIEW `lt-supply-app-dev.lt_chatbot.scheduled_local_payments`
+OPTIONS (
+    description = "Monthly scheduled local booking, vehicle ,client and partner-level payment ledger breakdown, categorised into debit, credit and neutral amounts, with payment status(Paid or Not Paid)."
+)
+AS
+WITH booking_history AS (
+    -- First and latest booking date for each partner
+    SELECT
+        REGEXP_REPLACE(
+            CAST(vehicle_owner_contact AS STRING),
+            r'\.0$',
+            ''
+        ) AS partner_number,
+
+        MIN(DATE(TIMESTAMP(pick_up_at), 'Asia/Kolkata')) AS first_booking_date,
+        MAX(DATE(TIMESTAMP(pick_up_at), 'Asia/Kolkata')) AS last_booking_date
+
+    FROM `warehouse.wh_fieldops_scheduled_bookings`
+
+    WHERE is_active = TRUE
+      AND extr_final_unfulfilled = 0
+      AND DATE(TIMESTAMP(pick_up_at), 'Asia/Kolkata')
+          <= CURRENT_DATE('Asia/Kolkata')
+
+    GROUP BY 1
+),
+
+booking AS (
+    -- Monthly scheduled booking data at partner + vehicle + client level
+    SELECT
+        FORMAT_DATE(
+            '%Y-%m',
+            DATE(TIMESTAMP(a.pick_up_at), 'Asia/Kolkata')
+        ) AS year_month,
+
+        LOWER(TRIM(a.client_name)) AS client_name,
+
+        REGEXP_REPLACE(
+            CAST(a.vehicle_owner_contact AS STRING),
+            r'\.0$',
+            ''
+        ) AS partner_number,
+
+        a.client_id,
+
+        UPPER(REGEXP_REPLACE(
+            CAST(a.extr_used_vehicle_number AS STRING),
+            r'[^A-Za-z0-9]',
+            ''
+        )) AS vehicle_number,
+
+        SUM(a.extr_final_provisional_cost) AS total_provisional_cost,
+        SUM(a.extr_final_estimated_price) AS extr_final_estimated_price,
+        COUNT(a.id) AS trips
+
+    FROM `warehouse.wh_fieldops_scheduled_bookings` a
+
+    WHERE a.is_active = TRUE
+      AND a.extr_final_unfulfilled = 0
+      AND DATE(TIMESTAMP(a.pick_up_at), 'Asia/Kolkata')
+          BETWEEN DATE '2026-01-01'
+          AND CURRENT_DATE('Asia/Kolkata')
+      AND LOWER(a.trip_mode) = 'local'
+
+    GROUP BY 1, 2, 3, 4, 5
+),
+
+payments AS (
+    -- Monthly ledger amounts by partner + vehicle + client
+    SELECT
+        FORMAT_DATE(
+            '%Y-%m',
+            DATE(record_date)
+        ) AS year_month,
+
+        REGEXP_REPLACE(
+            CAST(partner_number AS STRING),
+            r'\.0$',
+            ''
+        ) AS partner_number,
+
+        UPPER(REGEXP_REPLACE(
+            CAST(vehicle_number AS STRING),
+            r'[^A-Za-z0-9]',
+            ''
+        )) AS vehicle_number,
+
+        client_id,
+
+        -- DEBIT BREAKDOWN
+
+        SUM(IF(record_type = 'unloading_charges' AND type = 'debit', amount, 0))
+            AS debit_unloading_charge,
+
+        SUM(IF(record_type = 'toll_and_parking' AND type = 'debit', amount, 0))
+            AS debit_toll_and_parking,
+
+        SUM(IF(record_type = 'toll' AND type = 'debit', amount, 0))
+            AS debit_toll,
+
+        SUM(IF(record_type = 'retention' AND type = 'debit', amount, 0))
+            AS debit_retention,
+
+        SUM(IF(record_type = 'parking' AND type = 'debit', amount, 0))
+            AS debit_parking,
+
+        SUM(IF(record_type = 'outstanding' AND type = 'debit', amount, 0))
+            AS debit_outstanding,
+
+        SUM(IF(record_type = 'labour_handling' AND type = 'debit', amount, 0))
+            AS debit_labour_handling,
+
+        SUM(IF(record_type = 'bill_amount' AND type = 'debit', amount, 0))
+            AS debit_bill_amount,
+
+        -- CREDIT BREAKDOWN
+
+        SUM(IF(record_type = 'processing_fee' AND type = 'credit', amount, 0))
+            AS credit_processing_fee,
+
+        SUM(IF(record_type = 'penalty' AND type = 'credit', amount, 0))
+            AS credit_penalty,
+
+        SUM(IF(record_type = 'outstanding' AND type = 'credit', amount, 0))
+            AS credit_outstanding,
+
+        SUM(IF(record_type = 'nullify' AND type = 'credit', amount, 0))
+            AS credit_nullify,
+
+        SUM(IF(record_type = 'loan_payment' AND type = 'credit', amount, 0))
+            AS credit_loan_payment,
+
+        SUM(IF(record_type = 'invoice_amount' AND type = 'credit', amount, 0))
+            AS credit_invoice_amount,
+
+        SUM(IF(record_type = 'invoice_adjustment' AND type = 'credit', amount, 0))
+            AS credit_invoice_adjustment,
+
+        SUM(IF(record_type = 'gps_deposit' AND type = 'credit', amount, 0))
+            AS credit_gps_deposit,
+
+        SUM(IF(record_type = 'fuel_card' AND type = 'credit', amount, 0))
+            AS credit_fuel_card,
+
+        SUM(IF(record_type = 'dm_penalty' AND type = 'credit', amount, 0))
+            AS credit_dm_penalty,
+
+        SUM(IF(record_type = 'client_penalty' AND type = 'credit', amount, 0))
+            AS credit_client_penalty,
+
+        SUM(IF(record_type = 'asset_deduction' AND type = 'credit', amount, 0))
+            AS credit_asset_deduction,
+
+        SUM(IF(record_type = 'advance' AND type = 'credit', amount, 0))
+            AS credit_advance,
+
+        -- NEUTRAL BREAKDOWN
+
+        SUM(IF(record_type = 'surplus_bonus' AND type = 'neutral', amount, 0))
+            AS neutral_surplus_bonus,
+
+        SUM(IF(record_type = 'deduction_fee' AND type = 'neutral', amount, 0))
+            AS neutral_deduction_fee,
+
+        SUM(IF(record_type = 'balance' AND type = 'neutral', amount, 0))
+            AS neutral_balance,
+
+        SUM(IF(record_type = 'asset_reimbursement' AND type = 'neutral', amount, 0))
+            AS neutral_asset_reimbursement
+
+    FROM `warehouse.wh_payments_ledger`
+
+    GROUP BY 1, 2, 3, 4
+)
+
+SELECT
+    b.year_month,
+    b.partner_number,
+    b.vehicle_number,
+    b.client_name,
+    b.trips,
+    b.total_provisional_cost,
+    b.extr_final_estimated_price,
+
+    -- DEBIT AMOUNTS
+
+    COALESCE(p.debit_unloading_charge, 0) AS debit_unloading_charge,
+    COALESCE(p.debit_toll_and_parking, 0) AS debit_toll_and_parking,
+    COALESCE(p.debit_toll, 0) AS debit_toll,
+    COALESCE(p.debit_retention, 0) AS debit_retention,
+    COALESCE(p.debit_parking, 0) AS debit_parking,
+    COALESCE(p.debit_outstanding, 0) AS debit_outstanding,
+    COALESCE(p.debit_labour_handling, 0) AS debit_labour_handling,
+    COALESCE(p.debit_bill_amount, 0) AS debit_bill_amount,
+
+    -- CREDIT AMOUNTS
+
+    COALESCE(p.credit_processing_fee, 0) AS credit_processing_fee,
+    COALESCE(p.credit_penalty, 0) AS credit_penalty,
+    COALESCE(p.credit_outstanding, 0) AS credit_outstanding,
+    COALESCE(p.credit_nullify, 0) AS credit_nullify,
+    COALESCE(p.credit_loan_payment, 0) AS credit_loan_payment,
+    COALESCE(p.credit_invoice_amount, 0) AS credit_invoice_amount,
+    COALESCE(p.credit_invoice_adjustment, 0) AS credit_invoice_adjustment,
+    COALESCE(p.credit_gps_deposit, 0) AS credit_gps_deposit,
+    COALESCE(p.credit_fuel_card, 0) AS credit_fuel_card,
+    COALESCE(p.credit_dm_penalty, 0) AS credit_dm_penalty,
+    COALESCE(p.credit_client_penalty, 0) AS credit_client_penalty,
+    COALESCE(p.credit_asset_deduction, 0) AS credit_asset_deduction,
+    COALESCE(p.credit_advance, 0) AS credit_advance,
+
+    -- NEUTRAL AMOUNTS
+
+    COALESCE(p.neutral_surplus_bonus, 0) AS neutral_surplus_bonus,
+    COALESCE(p.neutral_deduction_fee, 0) AS neutral_deduction_fee,
+    COALESCE(p.neutral_balance, 0) AS neutral_balance,
+    COALESCE(p.neutral_asset_reimbursement, 0) AS neutral_asset_reimbursement,
+    CASE
+    WHEN debit_bill_amount != 0 THEN 'Paid'
+    ELSE 'Not Paid'
+END AS payment_status
+
+FROM booking b
+
+LEFT JOIN payments p
+    ON b.partner_number = p.partner_number
+   AND b.vehicle_number = p.vehicle_number
+   AND CAST(b.client_id AS STRING) = CAST(p.client_id AS STRING)
+   AND b.year_month = p.year_month
+
+LEFT JOIN booking_history bh
+    ON b.partner_number = bh.partner_number
+    where b.year_month >= '2025-01' --and b.vehicle_number='DD01V9123'
+
+ORDER BY
+    b.year_month,
+    b.partner_number,
+    b.vehicle_number;
+
       
 
 -- ---- payments_ledger ----
